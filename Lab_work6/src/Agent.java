@@ -1,5 +1,3 @@
-package ru.tsu.nlp;
-
 import dev.langchain4j.service.SystemMessage;
 
 public interface Agent {

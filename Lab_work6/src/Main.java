@@ -1,5 +1,3 @@
-package ru.tsu.nlp;
-
 import dev.langchain4j.http.client.jdk.JdkHttpClient;
 import dev.langchain4j.memory.ChatMemory;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
