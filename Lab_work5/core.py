@@ -2,8 +2,19 @@ import re
 from collections import defaultdict
 
 import torch
-from transformers import LogitsProcessor
+from transformers import (
+    AutoModelForCausalLM, AutoTokenizer, LogitsProcessor, LogitsProcessorList, set_seed,
+)
 
+MODEL = "ai-forever/rugpt3medium_based_on_gpt2"
+SEED = 7
+PROMPTS = (
+    "Для приготовления вкусного борща необходимо",
+    "Сегодня утром я проснулся и",
+    "Вчера я отправился в магазин, чтобы",
+    "Лучший способ познакомиться с девушкой — это",
+    "Чтобы успешно сдать экзамен, необходимо",
+)
 
 DEFAULT_BOOST = 7.5
 DEFAULT_FOCUS_BONUS = 2.0
@@ -139,7 +150,7 @@ class MedievalKnightLogitsProcessor(LogitsProcessor):
             recent = {lexeme for _, lexeme in seen}
             markers = [(m.end(), category) for m, (category, lexeme) in zip(matches, seen)
                        if lexeme not in WEAK_MARKERS]
-            
+
             last_end, last_category = markers[-1] if markers else (0, None)
             focus = NEXT_CATEGORY.get(last_category, "обороты")
             gap = len(re.findall(r"\w+", history[last_end:])) if markers else 6
@@ -194,3 +205,40 @@ class MedievalKnightLogitsProcessor(LogitsProcessor):
                 elif not addressed and gap >= 4 and history[-1:].isalpha():
                     scores[row, self.comma] += self.boost * 0.22
         return scores
+
+
+def main():
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    tokenizer = AutoTokenizer.from_pretrained(MODEL)
+    model = AutoModelForCausalLM.from_pretrained(MODEL).to(device).eval()
+    gen_kwargs = dict(
+        max_new_tokens=55,
+        do_sample=True,
+        top_k=50,
+        top_p=0.95,
+        temperature=0.9,
+        pad_token_id=tokenizer.eos_token_id,
+    )
+
+    for prompt in PROMPTS:
+        inputs = tokenizer(prompt, return_tensors="pt").to(device)
+        prompt_len = inputs["input_ids"].shape[1]
+        processor = MedievalKnightLogitsProcessor(tokenizer, prompt_len)
+        print("\n" + "=" * 70)
+        print("Промпт:", prompt)
+
+        for label, processors in (
+            ("Обычная генерация", LogitsProcessorList()),
+            ("Средневековый рыцарь", LogitsProcessorList([processor])),
+        ):
+            set_seed(SEED)
+            with torch.inference_mode():
+                output = model.generate(**inputs, **gen_kwargs, logits_processor=processors)
+            text = tokenizer.decode(
+                output[0], skip_special_tokens=True, clean_up_tokenization_spaces=False,
+            )
+            print(f"\n === {label} === \n\n{text}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
