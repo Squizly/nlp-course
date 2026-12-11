@@ -1,0 +1,42 @@
+services:
+  vllm:
+    image: vllm/vllm-openai-cpu:v0.34.0
+    command:
+      - Qwen/Qwen2.5-1.5B-Instruct
+      - --dtype=float16
+      - --max-model-len=8192
+      - --max-num-seqs=1
+      - --enforce-eager
+      - --enable-auto-tool-choice
+      - --tool-call-parser=hermes
+      - --api-key=dummy
+    environment:
+      VLLM_CPU_KVCACHE_SPACE: "1"
+    ports:
+      - "127.0.0.1:8000:8000"
+    shm_size: 4g
+    cap_add:
+      - SYS_NICE
+    security_opt:
+      - seccomp=unconfined
+    volumes:
+      - model-cache:/root/.cache/huggingface
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 90
+      start_period: 30s
+
+  client:
+    build: .
+    environment:
+      OPENAI_BASE_URL: http://vllm:8000/v1
+    depends_on:
+      vllm:
+        condition: service_healthy
+    stdin_open: true
+    tty: true
+
+volumes:
+  model-cache:

@@ -13,7 +13,17 @@ public class UrlTool {
     private static final int MAX_TEXT_LENGTH = 2000;
 
     @Tool(name = "fetchURL", value = "Fetches a web page by its URL and returns its text.")
-    public String fetchURL(@P("The full HTTP or HTTPS URL of the page to fetch") String url) {
+    public String fetchURL(@P("The page address, with or without http:// or https://") String url) {
+
+        if (url == null || url.isBlank()) {
+            return "Адрес страницы не указан.";
+        }
+
+        url = url.strip();
+        if (!url.contains("://")) {
+            url = "https://" + url;
+        }
+
         try {
             Connection.Response response = Jsoup.connect(url)
                     .timeout(15_000)
@@ -46,6 +56,7 @@ public class UrlTool {
             }
             return text;
         } catch (IOException | UncheckedIOException | IllegalArgumentException e) {
+            System.err.printf("fetchURL: %s (%s)%n", url, e.getMessage());
             return "Не удалось получить страницу: " + e.getMessage();
         }
     }

@@ -1,33 +1,43 @@
-## 1. Запустить vLLM на CPU
+## Запуск
 
-Команда выбирает образ под архитектуру компьютера \
-При первом запуске vLLM скачает веса модели в кеш
+Команды выполняются в bash из каталога с `compose.yaml`.
 
-```bash
-ARCH=$(uname -m | sed 's/^aarch64$/arm64/')
-mkdir -p "$HOME/.cache/huggingface/nlp-lab06"
-docker run --rm -d --name vllm-lab06 \
-  -p 127.0.0.1:8000:8000 --shm-size=4g \
-  --cap-add SYS_NICE --security-opt seccomp=unconfined \
-  -v "$HOME/.cache/huggingface/nlp-lab06:/root/.cache/huggingface" \
-  -e VLLM_CPU_KVCACHE_SPACE=1 \
-  "vllm/vllm-openai-cpu:v0.34.0-$ARCH" Qwen/Qwen2.5-1.5B-Instruct \
-  --dtype=float16 --max-model-len=8192 --max-num-seqs=1 --enforce-eager \
-  --enable-auto-tool-choice --tool-call-parser=hermes --api-key=dummy
-```
+1. Запустить сервер:
 
-Дождитесь `Application startup complete` в выводе `docker logs -f vllm-lab06`.
+   ```bash
+   docker compose up -d --wait vllm
+   ```
 
-## 2. Запустить клиент
+2. Проверить сервер через curl:
 
-Выполните из корня репозитория.
+   ```bash
+   curl -fsS http://127.0.0.1:8000/v1/chat/completions \
+     -H 'Authorization: Bearer dummy' \
+     -H 'Content-Type: application/json' \
+     -d '{
+       "model": "Qwen/Qwen2.5-1.5B-Instruct",
+       "messages": [
+         {"role": "user", "content": "Say hello in one sentence"}
+       ],
+       "max_tokens": 32
+     }'
+   ```
 
-```bash
-cd Lab_work6
-mvn -q compile exec:java
-```
+3. Запустить чат:
 
-Для проверки `fetchURL` введите `Открой https://example.com/ и кратко перескажи текст страницы.`
+   ```bash
+   docker compose run --rm --build client
+   ```
 
-`/exit` завершает клиент. \
-`docker stop vllm-lab06` останавливает сервер.
+   Примеры запросов:
+
+   - `Открой https://example.com/ и кратко перескажи текст страницы.` — модель вызывает `fetchURL`
+   - `Открой https://httpbin.org/image/png и скажи, что вернул сайт.` — сайт возвращает `image/png`, тул сообщает модели, что ресурс бинарный.
+
+   Выход из чата: `/exit`.
+
+4. Остановить контейнеры:
+
+   ```bash
+   docker compose down
+   ```

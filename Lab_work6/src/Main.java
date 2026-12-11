@@ -20,10 +20,10 @@ public class Main {
                 .defaultRequestParameters(OpenAiChatRequestParameters.builder()
                         .toolChoice(ToolChoice.AUTO)
                         .build())
-                .baseUrl("http://127.0.0.1:8000/v1")
+                .baseUrl(System.getenv().getOrDefault("OPENAI_BASE_URL", "http://127.0.0.1:8000/v1"))
                 .apiKey("dummy")
                 .modelName("Qwen/Qwen2.5-1.5B-Instruct")
-                .timeout(Duration.ofMinutes(3))
+                .timeout(Duration.ofMinutes(30))
                 .temperature(0.0)
                 .maxTokens(384)
                 .build();
@@ -39,13 +39,12 @@ public class Main {
         System.out.println("Чат с Qwen. Для выхода введите /exit.");
         try (Scanner input = new Scanner(System.in, StandardCharsets.UTF_8)) {
             while (true) {
-                System.out.print("Вы: ");
-                System.out.flush();
+                System.out.println("Вы:");
                 if (!input.hasNextLine()) {
                     break;
                 }
 
-                String message = input.nextLine().strip();
+                String message = input.nextLine().trim().strip();
                 if (message.equals("/exit")) {
                     break;
                 }
