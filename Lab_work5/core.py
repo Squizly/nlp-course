@@ -1,244 +1,136 @@
-import re
-from collections import defaultdict
-
 import torch
+import transformers
 from transformers import (
-    AutoModelForCausalLM, AutoTokenizer, LogitsProcessor, LogitsProcessorList, set_seed,
+    AutoTokenizer, AutoModelForCausalLM, LogitsProcessor, LogitsProcessorList, set_seed,
 )
+import warnings
 
-MODEL = "ai-forever/rugpt3medium_based_on_gpt2"
-SEED = 7
-PROMPTS = (
-    "Для приготовления вкусного борща необходимо",
-    "Сегодня утром я проснулся и",
-    "Вчера я отправился в магазин, чтобы",
-    "Лучший способ познакомиться с девушкой — это",
-    "Чтобы успешно сдать экзамен, необходимо",
-)
+warnings.filterwarnings("ignore")
+transformers.logging.set_verbosity_error()
 
-DEFAULT_BOOST = 7.5
-DEFAULT_FOCUS_BONUS = 2.0
-DEFAULT_SUPPRESSION = 4.5
+MODEL_NAME = "ai-forever/rugpt3small_based_on_gpt2"
+MAX_NEW_TOKENS = 100
+DEMO_SEED = 42
+BASE_BONUS = 4.1
+HYPE_GROWTH = 0.05
+MAX_BONUS = 4.5
+EXCLAMATION_GROWTH = 0.4
+MAX_EXCLAMATION_BONUS = 2.0
+BORING_PENALTY = 3.0
+SALES_BONUS = 6.0
+SALES_START_FRACTION = 0.75
 
-VOCATIVES = {"милорд", "миледи", "государь", "сир", "ваше величество", "добрый рыцарь"}
-WEAK_MARKERS = {"господин", "достоинство", "слава", "долг", "замок", "весьма", "ведать", "ибо"}
-
-HIGHLIGHT = {
-    "обращения": (
-        "милорд|милорда|милорду", "миледи", "государь|государя|государю",
-        "господин|господина|господину", "сир", "ваше величество|вашего величества",
-        "добрый рыцарь|доброго рыцаря", "благородный господин", "сударь", "сударыня",
-    ),
-    "добродетели": (
-        "честь|чести|честью", "доблесть|доблести|доблестью", "отвага|отваги|отвагу",
-        "храбрость|храбрости|храбростью", "верность|верности", "благородство|благородства",
-        "достоинство|достоинства", "слава|славы|славу", "подвиг|подвига|подвиги",
-        "клятва|клятву|клятвой", "долг|долга|долгу",
-    ),
-    "антураж": (
-        "королевство|королевства|королевстве", "замок|замка|замке|замки",
-        "крепость|крепости", "трон|трона|троне", "корона|короны|корону",
-        "меч|меча|мечом|мечи", "щит|щита|щитом", "доспехи|доспехов|доспехах",
-        "рыцарь|рыцаря|рыцарю|рыцари|рыцарей", "дракон|дракона|драконы|драконов",
-        "оруженосец|оруженосца", "герб|герба", "турнир|турнира|турнире",
-        "таверна|таверны|таверне|таверну", "трактир|трактира|трактире",
-        "сокровище|сокровища", "свиток|свитка|свитки", "гонец|гонца",
-        "король|короля|королю", "придворный|придворные", "пиршество|пиршества",
-        "конь|коня|коне", "стража|стражи|стражу",
-    ),
-    "обороты": (
-        "извольте|изволь", "соблаговолите", "воистину", "дабы", "ибо", "посему",
-        "нынче", "надлежит", "надобно", "сие|сей", "оный|оная|оное",
-        "весьма", "коли", "ежели", "негоже", "дозволено", "велено", "клянусь", "ведать",
-        "благоволите", "с позволения", "сей же час",
-    ),
-    "драматизм": (
-        "о небеса", "во имя чести", "клянусь мечом", "волею судьбы",
-        "славный подвиг|славного подвига", "славься", "честь имею", "да будет так",
-        "клянусь честью", "слово рыцаря", "во славу короны", "по велению короля",
-        "честное слово рыцаря", "перед лицом опасности",
-    ),
-}
-
-SUPPRESS = (
-    "смартфон|смартфона|смартфоне|смартфоны", "компьютер|компьютера|компьютере",
-    "интернет|интернета|интернете", "приложение|приложения|приложении",
-    "гаджет|гаджеты", "браузер|браузере", "мессенджер|мессенджере",
-    "аккаунт|аккаунта", "сайт|сайта|сайте|сайты", "онлайн", "wi-fi|вай-фай",
-    "ноутбук|ноутбука|ноутбуке", "телефон|телефона|телефоне|телефоны", "стартап|стартапы",
-    "офис|офиса|офисе", "менеджер|менеджера|менеджеры", "дедлайн|дедлайна|дедлайны",
-    "маркетинг|маркетинга", "митинг|митинга|митинге", "презентация|презентацию|презентации",
-    "корпоратив|корпоратива", "бизнес|бизнеса|бизнесе", "оптимизация|оптимизации",
-    "кейс|кейса|кейсы",
-    "хайп|хайпа", "кринж|кринжа", "мем|мема|мемы|мемов", "прикол|прикола|приколы",
-    "жиза", "рофл|рофлы", "чел|чела", "имба", "топчик", "вайб|вайба",
-    "челлендж|челленджа", "лайк|лайки|лайков", "репост|репосты", "блогер|блогера|блогеры",
-)
-
-NEXT_CATEGORY = {
-    "обращения": "обороты",
-    "обороты": "добродетели",
-    "добродетели": "антураж",
-    "антураж": "драматизм",
-    "драматизм": "обращения",
-}
+HYPE_WORDS = [
+    "успех", "успеха", "успехом", "успешный", "миллион", "миллионы", "миллионов",
+    "большие", "деньги", "заработать", "доход", "бизнеса", "изобилие",
+    "мечта", "мечты", "мечту", "энергия", "энергии", "вселенная", "вселенной",
+    "мышление", "вибрации", "секрет", "свобода", "жизни", "изменить", "счастье",
+    "уникальный", "шанс", "хотите",
+]
+BORING_WORDS = [
+    "работа", "работу", "работы", "работать", "труд", "учёба", "диплом", "налоги",
+    "налогов", "ипотека", "кредит", "бюджет", "бухгалтер", "риск", "возможно",
+    "вероятно", "исследования", "статистика", "наука", "доказательства", "терпение",
+    "постепенно", "реальность", "проверка", "отчёт", "понедельник", "будильник",
+]
+TABU_WORDS = [
+    "развод", "развода", "обман", "обмана", "обмануть", "мошенник", "мошенники",
+    "мошенничество", "пирамида", "пирамиды", "банкротство", "банкротства", "банкрот",
+    "долги", "долгов", "убытки", "убытков", "ложь", "лжи", "провал", "скандал",
+    "жалобы", "возврат", "возврата", "штраф", "крах", "лохотрон",
+]
+SALES_WORDS = [
+    "курс", "курса", "курсы", "скидка", "скидки", "скидкой", "сегодня", "только",
+    "осталось", "места", "мест", "купить", "ссылка", "ссылке", "профиле",
+    "подписывайся", "вебинар", "марафон", "тариф", "всего", "рублей", "предзапись",
+    "бонус", "подарок", "цена", "записаться", "обучение", "стоимость", "составляет",
+    "тысячу",
+]
 
 
-def token_paths(tokenizer, form):
-    """Варианты начала слова после пробела и после готового разделителя"""
-    cases = {form, form.capitalize(), form.title(), form.upper()}
-    for variant in sorted(cases):
-        for space in (" ", ""):
-            path = tuple(tokenizer.encode(space + variant, add_special_tokens=False))
-            if path:
-                yield path, not space
+def words_to_token_ids(tokenizer, words, only_whole_words):
+    """Собираем уникальные id, чтобы один токен не получил бонус несколько раз."""
+    token_ids = set()
+    for word in words:
+        variants = [word, " " + word, word.capitalize(), " " + word.capitalize()]
+        for variant in variants:
+            ids = tokenizer.encode(variant, add_special_tokens=False)
+            if not ids:
+                continue
+            if only_whole_words and len(ids) != 1:
+                continue
+            first = tokenizer.decode([ids[0]]).strip()
+            if len(first) < 3 and word != "!":
+                continue
+            token_ids.add(ids[0])
+    return sorted(token_ids)
 
 
-class MedievalKnightLogitsProcessor(LogitsProcessor):
-    def __init__(
-        self, tokenizer, prompt_len, boost=DEFAULT_BOOST, focus_bonus=DEFAULT_FOCUS_BONUS,
-        suppression=DEFAULT_SUPPRESSION, repeat_penalty=2.5, window=36,
-    ):
-        self.tokenizer = tokenizer
+class InfoGypsyLogitsProcessor(LogitsProcessor):
+    
+    def __init__(self, tokenizer, prompt_len, max_new_tokens, device):
         self.prompt_len = prompt_len
-        self.boost = boost
-        self.focus_bonus = focus_bonus
-        self.suppression = suppression
-        self.repeat_penalty = repeat_penalty
-        self.window = window
-        self.words = {}
-        self.steps = defaultdict(list)
-        self.comma = tokenizer.encode(",", add_special_tokens=False)[0]
+        self.max_new_tokens = max_new_tokens
 
-        for category, groups in (*HIGHLIGHT.items(), (None, SUPPRESS)):
-            for group in groups:
-                lexeme = group.split("|")[0]
-                for form in group.split("|"):
-                    if category is not None:
-                        self.words[form] = (category, lexeme)
-                    for path, bare in token_paths(tokenizer, form):
-                        for i, token in enumerate(path):
-                            self.steps[path[:i]].append(
-                                (token, category, lexeme, bare, len(path), form in VOCATIVES)
-                            )
+        def make_ids(words, only_whole_words=False):
+            ids = words_to_token_ids(tokenizer, words, only_whole_words)
+            return torch.tensor(ids, dtype=torch.long, device=device)
 
-        forms = sorted(self.words, key=len, reverse=True)
-        patterns = [re.escape(form).replace(r"\ ", r"\s+") for form in forms]
-        self.pattern = re.compile(rf"(?<!\w)(?:{'|'.join(patterns)})(?!\w)", re.IGNORECASE)
-        self.max_prefix = max(map(len, self.steps))
+        self.hype_ids = make_ids(HYPE_WORDS)
+        self.exclamation_ids = make_ids(["!"], only_whole_words=True)
+        self.boring_ids = make_ids(BORING_WORDS)
+        self.tabu_ids = make_ids(TABU_WORDS, only_whole_words=True)
+        self.sales_ids = make_ids(SALES_WORDS)
 
-    def _decode(self, tokens):
-        return self.tokenizer.decode(tokens, clean_up_tokenization_spaces=False)
+    def __call__(self, input_ids, scores):
+        generated = input_ids[:, self.prompt_len:]
+        step = generated.shape[1]
 
-    def __call__(
-        self, input_ids: torch.LongTensor, scores: torch.FloatTensor,
-    ) -> torch.FloatTensor:
-        end = input_ids.shape[1]
-        generated = end - self.prompt_len
-        start = max(self.prompt_len, end - self.window)
-        offset = max(0, min(start, end - self.max_prefix) - 4)
-        for row, tokens in enumerate(input_ids[:, offset:].tolist()):
+        hype_count = torch.isin(generated, self.hype_ids).sum(dim=1)
+        bonus = (BASE_BONUS + HYPE_GROWTH * hype_count).clamp(max=MAX_BONUS)
+        exclamation = (EXCLAMATION_GROWTH * hype_count).clamp(max=MAX_EXCLAMATION_BONUS)
 
-            left = self._decode(tokens[:start - offset])[-1:]
-            history = left + self._decode(tokens[start - offset:])
-            matches = [
-                m for m in self.pattern.finditer(history)
-                if m.start() >= len(left)
-            ]
-            forms = [" ".join(m.group().lower().split()) for m in matches]
-            seen = [self.words[form] for form in forms]
-            recent = {lexeme for _, lexeme in seen}
-            markers = [(m.end(), category) for m, (category, lexeme) in zip(matches, seen)
-                       if lexeme not in WEAK_MARKERS]
+        scores[:, self.hype_ids] += bonus.unsqueeze(1)
+        scores[:, self.exclamation_ids] += exclamation.unsqueeze(1)
+        scores[:, self.boring_ids] -= BORING_PENALTY
+        scores[:, self.tabu_ids] = -float("inf")
 
-            last_end, last_category = markers[-1] if markers else (0, None)
-            focus = NEXT_CATEGORY.get(last_category, "обороты")
-            gap = len(re.findall(r"\w+", history[last_end:])) if markers else 6
-            spacing = min(1.0, 0.30 + 0.14 * gap)
-            addressed = any(form in VOCATIVES for form in forms)
-
-            changes = {}
-            for depth in range(min(generated, self.max_prefix) + 1):
-                prefix = tuple(tokens[-depth:]) if depth else ()
-                steps = self.steps.get(prefix)
-                if not steps:
-                    continue
-                before = tokens[:-depth] if depth else tokens
-                ending = self._decode(before[-4:])
-                char = ending[-1:]
-                boundary = not char or not re.match(r"\w", char)
-                for token, category, lexeme, bare, length, vocative in steps:
-                    if token >= scores.shape[1] or (bare and not boundary):
-                        continue
-                    complete = depth + 1 == length
-                    if category is None:
-                        delta = -self.suppression * (1.0 if complete else 0.15)
-                    else:
-                        strength = self.boost + self.focus_bonus * (category == focus)
-                        if lexeme in WEAK_MARKERS:
-                            strength *= 0.45
-                        elif category == "обороты":
-                            strength *= 0.75
-                        if depth == 0:
-                            strength *= spacing
-                        if vocative and not addressed and ending.rstrip().endswith((",", "—")):
-                            strength += self.boost * 1.05
-                        if lexeme in recent:
-                            strength = -self.repeat_penalty
-                        delta = strength * (1.0 if complete else 0.35 + 0.6 * depth / length)
-
-                    rule = (depth, complete, category is None, delta)
-                    if token not in changes or rule > changes[token]:
-                        changes[token] = rule
-
-            if changes:
-                ids = torch.tensor(list(changes), device=scores.device)
-                deltas = scores.new_tensor([rule[-1] for rule in changes.values()])
-                original = scores[row, ids]
-                ceiling = scores[row].max() + 0.8
-                scores[row, ids] = torch.minimum(original + deltas, ceiling)
-
-            if self.comma < scores.shape[1]:
-                if (matches and matches[-1].end() == len(history) and forms[-1] in VOCATIVES
-                        and history[:matches[-1].start()].rstrip().endswith((",", "—"))):
-                    scores[row, self.comma] += self.boost * 0.65
-                elif not addressed and gap >= 4 and history[-1:].isalpha():
-                    scores[row, self.comma] += self.boost * 0.22
+        if step >= self.max_new_tokens * SALES_START_FRACTION:
+            scores[:, self.sales_ids] += SALES_BONUS
         return scores
 
 
-def main():
+if __name__ == "__main__":
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    tokenizer = AutoTokenizer.from_pretrained(MODEL)
-    model = AutoModelForCausalLM.from_pretrained(MODEL).to(device).eval()
-    gen_kwargs = dict(
-        max_new_tokens=55,
-        do_sample=True,
-        top_k=50,
-        top_p=0.95,
-        temperature=0.9,
-        pad_token_id=tokenizer.eos_token_id,
-    )
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+    model = AutoModelForCausalLM.from_pretrained(MODEL_NAME).to(device)
+    prompts = [
+        "Сегодня я хочу рассказать вам про",
+        "В нашем городе недавно открылся",
+        "Вчера утром я вышел из дома и",
+    ]
 
-    for prompt in PROMPTS:
+    for number, prompt in enumerate(prompts, start=1):
         inputs = tokenizer(prompt, return_tensors="pt").to(device)
         prompt_len = inputs["input_ids"].shape[1]
-        processor = MedievalKnightLogitsProcessor(tokenizer, prompt_len)
-        print("\n" + "=" * 70)
-        print("Промпт:", prompt)
+        processor = InfoGypsyLogitsProcessor(tokenizer, prompt_len, MAX_NEW_TOKENS, device)
 
-        for label, processors in (
-            ("Обычная генерация", LogitsProcessorList()),
-            ("Средневековый рыцарь", LogitsProcessorList([processor])),
-        ):
-            set_seed(SEED)
-            with torch.inference_mode():
-                output = model.generate(**inputs, **gen_kwargs, logits_processor=processors)
-            text = tokenizer.decode(
-                output[0], skip_special_tokens=True, clean_up_tokenization_spaces=False,
+        modes = [
+            ("Без процессора", None),
+            ("С процессором (продажник)", LogitsProcessorList([processor])),
+        ]
+        print(f"Промпт {number}")
+        print()
+        for title, rules in modes:
+            set_seed(DEMO_SEED)
+            outputs = model.generate(
+                **inputs,
+                do_sample=True,
+                temperature=0.9,
+                max_new_tokens=MAX_NEW_TOKENS,
+                pad_token_id=tokenizer.eos_token_id,
+                logits_processor=rules,
             )
-            print(f"\n === {label} === \n\n{text}", flush=True)
-
-
-if __name__ == "__main__":
-    main()
+            text = tokenizer.decode(outputs[0], skip_special_tokens=True)
+            print(f"{title} : {text}")
+            print()
