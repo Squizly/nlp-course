@@ -1,11 +1,8 @@
-Нужны JDK 17+, Maven и Ollama.
+# Асоциальный Linux-хейтер
 
-- Запустить сервер Ollama — `OLLAMA_CONTEXT_LENGTH=8192 ollama serve`
-- Скачать модель — `ollama pull qwen2.5:7b`.
+1. Если файла `.env` ещё нет, выполните `cp .env.example .env`.
+2. В файле `.env` укажите ключ DeepSeek в переменной `DEEPSEEK_API_KEY`.
+3. Запустите чат командой `docker compose run --build --rm app`.
+4. После строки `Свидетель >` введите довод в пользу Linux и нажмите Enter.
 
-- Выбрать другую модель Ollama — скачать её через `ollama pull <имя:тег>` и в `src/Main.java` заменить `qwen2.5:7b` в строке `env("MODEL_NAME", "qwen2.5:7b")` на то же `имя:тег`
-
-- Собрать и запустить чат из папки — `mvn -q compile exec:java`.
-
-- Отправить тезис о Linux — ввести его после `Вы:` и нажать `Enter`.
-- Выйти — `выход` или `exit`.
+Для выхода введите `/exit`.

@@ -1,3 +1,6 @@
+package lab;
+
+import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 
 import java.io.BufferedReader;
@@ -5,82 +8,133 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
+import java.util.function.Consumer;
 
 public final class Main {
-    private static final Set<String> EXIT = Set.of("выход", "exit", "quit");
-    private static final int MAX_INPUT = 2400;
-
-    public static void main(String[] args) throws IOException {
-        String modelName = env("MODEL_NAME", "qwen2.5:7b");
-        OpenAiChatModel model;
+    public static void main(String[] args) {
         try {
-            model = connectModel(modelName);
+            ChatModel model = model();
+            DebateMemory memory = new DebateMemory();
+            Pipeline pipeline = new Pipeline(Agents.create(model), new WikipediaTools(), memory);
+            chat(pipeline, memory);
         } catch (IllegalArgumentException e) {
-            System.err.println(e.getMessage());
-            return;
-        }
-
-        var debate = new Debate(new DebateAgents(model), new Wikipedia());
-        System.out.println("Linux против Windows | " + modelName);
-        System.out.println("Вводите утверждения о Linux. Для выхода напишите «выход».");
-
-        var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-        while (true) {
-            System.out.print("\nВы: ");
-            System.out.flush();
-            String line = input.readLine();
-            if (line == null || EXIT.contains(line.strip().toLowerCase(Locale.ROOT))) {
-                System.out.println("Заседание закрыто. Windows отправляется ставить обновления.");
-                return;
-            }
-            if (line.isBlank()) {
-                continue;
-            }
-            if (line.length() > MAX_INPUT) {
-                System.out.println("Сократите реплику до " + MAX_INPUT + " символов.");
-                continue;
-            }
-            try {
-                System.out.println("\nБот: " + debate.reply(line.strip()));
-            } catch (RuntimeException e) {
-                // Исключения HTTP-клиента модели могут содержать настройки подключения.
-                System.err.println("\nСбой модели (" + e.getClass().getSimpleName()
-                        + "). Проверьте, что сервер запущен и модель доступна.");
-            }
+            System.err.println("Укажите DEEPSEEK_API_KEY, https-адрес API и модель deepseek-flash в .env или окружении.");
+            System.exit(2);
+        } catch (IOException e) {
+            System.err.println("Не удалось прочитать .env или консольный ввод.");
+            System.exit(2);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            System.out.println("\nСлушание прервано.");
         }
     }
 
-    private static OpenAiChatModel connectModel(String modelName) {
-        String baseUrl = env("MODEL_BASE_URL", "http://127.0.0.1:11434/v1");
-        URI endpoint = URI.create(baseUrl);
-        String host = endpoint.getHost();
-        boolean local = host != null && Set.of("localhost", "127.0.0.1", "[::1]")
-                .contains(host.toLowerCase(Locale.ROOT));
-        if (host == null || endpoint.getUserInfo() != null || endpoint.getQuery() != null
-                || endpoint.getFragment() != null
-                || !("https".equalsIgnoreCase(endpoint.getScheme())
-                || local && "http".equalsIgnoreCase(endpoint.getScheme()))) {
-            throw new IllegalArgumentException("Укажите корректный MODEL_BASE_URL. Для облака используйте HTTPS.");
+    private static ChatModel model() throws IOException {
+        Map<String, String> local = new LinkedHashMap<>();
+        Path envFile = Path.of(".env");
+        if (Files.isRegularFile(envFile)) {
+            for (String line : Files.readAllLines(envFile, StandardCharsets.UTF_8)) {
+                if (!line.stripLeading().startsWith("#") && line.contains("=")) {
+                    String[] assignment = line.split("=", 2);
+                    String value = assignment[1].strip();
+                    if (value.length() >= 2 && ((value.startsWith("\"") && value.endsWith("\""))
+                            || (value.startsWith("'") && value.endsWith("'")))) {
+                        value = value.substring(1, value.length() - 1);
+                    }
+                    local.put(assignment[0].strip(), value);
+                }
+            }
         }
-        String key = env("MODEL_API_KEY", "");
-        if (!local && key.isEmpty()) {
-            throw new IllegalArgumentException("Для облачной модели задайте MODEL_API_KEY.");
+        String apiKey = setting(local, "DEEPSEEK_API_KEY", "");
+        String baseUrl = setting(local, "DEEPSEEK_BASE_URL", "https://api.deepseek.com");
+        String model = setting(local, "DEEPSEEK_MODEL", "deepseek-flash");
+        URI endpoint = URI.create(baseUrl);
+        if (apiKey.isBlank() || !"deepseek-flash".equals(model) || !"https".equalsIgnoreCase(endpoint.getScheme())
+                || endpoint.getHost() == null || endpoint.getRawUserInfo() != null
+                || endpoint.getRawQuery() != null || endpoint.getRawFragment() != null) {
+            throw new IllegalArgumentException("Invalid DeepSeek configuration");
         }
         return OpenAiChatModel.builder()
                 .baseUrl(baseUrl)
-                .modelName(modelName)
-                .apiKey(local && key.isEmpty() ? "ollama" : key)
-                .temperature(0.0)
-                .timeout(Duration.ofSeconds(90))
-                .maxRetries(0)
+                .apiKey(apiKey)
+                .modelName(model)
+                .customParameters(Map.of("thinking", Map.of("type", "disabled")))
+                .responseFormat("json_object")
+                .maxTokens(1_600)
+                .timeout(Duration.ofSeconds(25))
+                .maxRetries(1)
+                .logRequests(false)
+                .logResponses(false)
                 .build();
     }
 
-    private static String env(String name, String fallback) {
-        String value = System.getenv(name);
-        return value == null || value.isBlank() ? fallback : value.strip();
+    private static String setting(Map<String, String> local, String key, String fallback) {
+        return System.getenv().getOrDefault(key, local.getOrDefault(key, fallback)).strip();
+    }
+
+    private static void chat(Pipeline pipeline, DebateMemory memory) throws IOException, InterruptedException {
+        System.out.println("""
+                Асоциальный Linux-хейтер
+
+                Суд объявляет слушание открытым.
+                Свидетель, изложите ваши доводы в пользу Linux.
+                Команды: /help
+                """);
+        System.out.println(memory.score());
+
+        boolean debug = false;
+        BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        while (true) {
+            System.out.println("\nСвидетель >");
+            System.out.flush();
+            String line;
+            do {
+                line = input.readLine();
+            } while (line != null && line.isBlank());
+            if (line == null || line.strip().equalsIgnoreCase("/exit")) {
+                System.out.println("Слушание закрыто.");
+                return;
+            }
+            line = line.strip();
+            switch (line.toLowerCase(Locale.ROOT)) {
+                case "/help" -> System.out.println("""
+                        /help   Справка
+                        /reset  Сбросить историю и счёт
+                        /debug  Показать или скрыть этапы пайплайна
+                        /exit   Закрыть слушание""");
+                case "/reset" -> {
+                    memory.reset();
+                    System.out.println("Архив закрыт. Новое слушание открыто.");
+                }
+                case "/debug" -> {
+                    debug = !debug;
+                    System.out.println(debug ? "Протокол этапов включён." : "Протокол этапов выключен.");
+                }
+                default -> {
+                    if (line.startsWith("/")) {
+                        System.out.println("Неизвестная команда. Список команд — /help.");
+                        continue;
+                    }
+                    Consumer<String> trace = debug ? System.out::println : ignored -> { };
+                    Pipeline.Round round = pipeline.hear(Pipeline.clip(line, 4_000), trace);
+                    System.out.println("\nСуд >");
+                    System.out.println(round.text());
+                    if (!round.sources().isEmpty()) {
+                        System.out.println("\nИсточники:");
+                        round.sources().forEach((id, evidence) -> System.out.printf("%s. %s — %s%n",
+                                id, Pipeline.withoutControls(evidence.title()), evidence.url()));
+                    }
+                    if (round.hasClaim()) {
+                        System.out.println("\n" + memory.score());
+                    }
+                }
+            }
+        }
     }
 }
